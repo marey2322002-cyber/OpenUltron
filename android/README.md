@@ -83,13 +83,28 @@ names of the buttons on the screen, asks your AI for the next step, and taps, ty
 
 It builds on [OpenPhoneUse](https://github.com/joungminsung/OpenPhoneUse) (MIT): see [CREDITS.md](CREDITS.md).
 
+## Languages & RTL/LTR
+
+- **Interface language**: **Arabic (`العربية`, RTL)** and **English (`English`, LTR)** are the primary interface languages. Switch instantly from the top HUD bar or **Settings > Interface language**; Android 13+ per-app language preferences are also supported via `locales_config.xml`.
+- **Independent voice & speech settings**: **Settings > Voice and language** keeps **Language you speak** (microphone speech recognition) and **Speech output language** (Text-to-Speech voice locale) completely separate from the interface language.
+
 ## Build
 
-Needs JDK 17, the Android SDK (platform 35, NDK 27) and Rust's Android targets.
+Needs JDK 21, the Android SDK (platform 37, NDK 27) and Rust's `aarch64-linux-android` target.
 
+```bash
+# Signed Release APK (arm64-v8a; uses ULTRON_KEYSTORE_* env vars when set, or debug signing fallback)
+./android/build-apk.sh --release
+
+# Debug APK (arm64-v8a)
+./android/build-apk.sh --debug
 ```
+
+Or run the steps directly:
+
+```bash
 cd frontend && npm run build:tauri
-cd ../android && ../frontend/node_modules/.bin/tauri android build --apk --debug --target aarch64
+cd ../android && ../frontend/node_modules/.bin/tauri android build --apk --target aarch64
 ```
 
-The APK lands in `src-tauri/gen/android/app/build/outputs/apk/`.
+The installable APK lands in `android/src-tauri/gen/android/app/build/outputs/apk/`.

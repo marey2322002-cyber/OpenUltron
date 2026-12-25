@@ -8,6 +8,7 @@ import App from './App';
 import { UltronPage } from './pages/UltronPage';
 import { initApiBase } from './lib/api';
 import { onPhone } from './lib/phone';
+import { applyUiDirection, defaultUiLang } from './lib/phoneI18n';
 import { initAnalytics } from './lib/analytics';
 import { installConsoleCapture } from './lib/errorReport';
 import './index.css';
@@ -30,6 +31,15 @@ function applyTheme() {
 }
 
 applyTheme();
+
+if (onPhone()) {
+  try {
+    const raw = JSON.parse(localStorage.getItem('ultron.settings') || '{}');
+    applyUiDirection(raw.uiLang === 'ar' || raw.uiLang === 'en' ? raw.uiLang : defaultUiLang());
+  } catch {
+    applyUiDirection(defaultUiLang());
+  }
+}
 
 // Fetch the API base URL from the Tauri backend before rendering.
 // This ensures ULTRON_PORT is defined in one place (the Rust backend).

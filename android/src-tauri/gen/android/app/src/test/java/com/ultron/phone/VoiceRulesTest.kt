@@ -9,12 +9,15 @@ class VoiceRulesTest {
     private val phone = listOf(
         v("en-in-x-ena-local", "eng", "IND"), v("en-in-x-ene-network", "eng", "IND", true), v("en-in-x-end-local", "eng", "IND"),
         v("en-gb-x-gbb-local", "eng", "GBR"), v("en-US-language", "eng", "USA"), v("hi-in-x-hia-local", "hin", "IND"), v("hi-in-x-hid-local", "hin", "IND"),
+        v("ar-xa-x-ara-local", "ara", "SAU"), v("ar-xa-x-ard-local", "ara", "SAU"),
     )
 
     @Test fun picksTheSexYouChose() {
         assertEquals("en-in-x-end-local", VoiceRules.pick(phone, "eng", "IND", true)?.name)
         assertEquals("en-in-x-ena-local", VoiceRules.pick(phone, "eng", "IND", false)?.name)
         assertEquals("hi-in-x-hid-local", VoiceRules.pick(phone, "hin", "IND", true)?.name)
+        assertEquals("ar-xa-x-ard-local", VoiceRules.pick(phone, "ara", "SAU", true)?.name)
+        assertEquals("ar-xa-x-ara-local", VoiceRules.pick(phone, "ara", "SAU", false)?.name)
     }
 
     @Test fun anotherCountryBeforeTheWrongSex() =

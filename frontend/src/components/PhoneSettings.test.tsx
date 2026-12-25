@@ -73,3 +73,27 @@ it('tells what is new after an update', () => {
   expect(card).toContain(`What’s new in ${NOTES[0].version}`);
   for (const [name] of NOTES[0].items) expect(card).toContain(name);
 });
+
+it('separates interface language (RTL/LTR) from voice recognition and speech output languages', () => {
+  const arabicUiEnglishVoice = html('menu', {
+    settings: { ...settings, uiLang: 'ar', lang: 'en-US', speechLang: 'ar-EG' },
+  });
+  expect(arabicUiEnglishVoice).toContain('dir="rtl"');
+  expect(arabicUiEnglishVoice).toContain('lang="ar"');
+  expect(arabicUiEnglishVoice).toContain('الإعدادات');
+  expect(arabicUiEnglishVoice).toContain('لغة الواجهة');
+  // Voice summary reflects English (US) mic recognition + Arabic (Egypt) speech output
+  expect(arabicUiEnglishVoice).toContain('الإنجليزية (أمريكا)');
+  expect(arabicUiEnglishVoice).toContain('العربية (مصر)');
+
+  const voicePageEn = html('voice');
+  expect(voicePageEn).toContain('Language you speak');
+  expect(voicePageEn).toContain('Speech output language');
+  expect(voicePageEn).toContain('Arabic (Standard / Gulf)');
+  expect(voicePageEn).toContain('Arabic (Egypt)');
+
+  const voicePageAr = html('voice', { settings: { ...settings, uiLang: 'ar' } });
+  expect(voicePageAr).toContain('dir="rtl"');
+  expect(voicePageAr).toContain('لغة التحدث والتعرف الصوتي');
+  expect(voicePageAr).toContain('لغة النطق الصوتي');
+});

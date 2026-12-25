@@ -1,0 +1,154 @@
+name: Android APK Build & CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - 'frontend/**'
+      - '.github/workflows/android.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - 'frontend/**'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Use reviewed npm toolchain
+        run: npm install --global npm@11.19.0
+
+      - name: Install, test, and build Android HUD frontend
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npx tsc --noEmit
+          npm test
+          npm run build:tauri
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Android SDK tools
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android SDK 37, Build-Tools, and NDK 27
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-37" || sdkmanager --channel=3 "platforms;android-37"
+          sdkmanager "build-tools;36.0.0" || sdkmanager "build-tools;35.0.0"
+          NDK_DIR="$(ls -1d "${ANDROID_HOME}/ndk/27."* 2>/dev/null | sort -V | tail -1 || true)"
+          if [ -z "$NDK_DIR" ]; then
+            sdkmanager "ndk;27.2.12479018"
+            NDK_DIR="${ANDROID_HOME}/ndk/27.2.12479018"
+          fi
+          echo "NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
+
+      - name: Configure APK signing keystore (production secret or debug fallback)
+        env:
+          KEYSTORE_B64: ${{ secrets.ULTRON_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ULTRON_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ULTRON_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ULTRON_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEY_ALIAS" ]; then
+            KEYSTORE_PATH="${RUNNER_TEMP}/ultron-release.keystore"
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE_PATH"
+            chmod 600 "$KEYSTORE_PATH"
+            {
+              echo "ULTRON_KEYSTORE_FILE=${KEYSTORE_PATH}"
+              echo "ULTRON_KEYSTORE_PASSWORD=${KEYSTORE_PASS}"
+              echo "ULTRON_KEY_ALIAS=${KEY_ALIAS}"
+              echo "ULTRON_KEY_PASSWORD=${KEY_PASS:-$KEYSTORE_PASS}"
+            } >> "$GITHUB_ENV"
+            echo "Using production release keystore from repository secrets."
+          else
+            # Ensure ~/.android/debug.keystore exists on fresh CI runners so AGP's
+            # validateSigningUniversalRelease succeeds without requiring secrets.
+            mkdir -p "${HOME}/.android"
+            if [ ! -f "${HOME}/.android/debug.keystore" ]; then
+              keytool -genkeypair -noprompt \
+                -keystore "${HOME}/.android/debug.keystore" \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+            echo "No release keystore secret configured; using fallback debug signing."
+          fi
+
+      - name: Setup Rust with Android ARM64 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: 'android/src-tauri -> target'
+
+      - name: Build signed installable Android ARM64 APK
+        working-directory: android
+        run: >-
+          ../frontend/node_modules/.bin/tauri android build
+          --apk --target aarch64 --ci --ignore-version-mismatches
+
+      - name: Run Android Kotlin unit tests
+        working-directory: android/src-tauri/gen/android
+        run: ./gradlew testArm64DebugUnitTest
+
+      - name: Verify APK signature and stage artifact
+        run: |
+          set -euo pipefail
+          APK_SRC="$(find android/src-tauri/gen/android/app/build/outputs/apk -name '*.apk' ! -name '*-unsigned.apk' | head -n 1)"
+          if [ -z "$APK_SRC" ] || [ ! -s "$APK_SRC" ]; then
+            echo "::error::Signed Android APK was not produced."
+            exit 1
+          fi
+          APKSIGNER="$(ls -1 "${ANDROID_HOME}"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1 || true)"
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --verbose "$APK_SRC"
+          fi
+          VERSION="$(node -p "require('./android/src-tauri/tauri.conf.json').version")"
+          mkdir -p "$RUNNER_TEMP/apk-artifact"
+          cp "$APK_SRC" "$RUNNER_TEMP/apk-artifact/Ultron-${VERSION}-arm64.apk"
+          ls -lh "$RUNNER_TEMP/apk-artifact/"
+
+      - name: Upload installable Android ARM64 APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: ultron-android-arm64-apk
+          path: ${{ runner.temp }}/apk-artifact/Ultron-*-arm64.apk
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/ultron-release.keystore"

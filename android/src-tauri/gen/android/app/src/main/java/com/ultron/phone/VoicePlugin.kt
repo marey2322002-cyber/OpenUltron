@@ -180,7 +180,12 @@ class VoicePlugin(private val activity: Activity) : Plugin(activity) {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
             // Android 13 and newer: words of ours it otherwise hears wrong ("orb mode" became "OB mode")
-            putStringArrayListExtra("android.speech.extra.BIASING_STRINGS", arrayListOf("Ultron", "orb mode", "humanoid mode", "Pilot"))
+            val hints = if (lang.startsWith("ar", ignoreCase = true)) {
+                arrayListOf("Ultron", "ألترون", "orb mode", "humanoid mode", "Pilot")
+            } else {
+                arrayListOf("Ultron", "orb mode", "humanoid mode", "Pilot")
+            }
+            putStringArrayListExtra("android.speech.extra.BIASING_STRINGS", hints)
         })
     }
 
