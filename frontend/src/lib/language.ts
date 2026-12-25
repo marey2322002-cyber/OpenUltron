@@ -9,6 +9,13 @@ export function isHindi(text: string): boolean {
   return deva > 0 && deva >= words.length / 3;
 }
 
+/** Is this sentence Arabic? Used so Text-to-Speech selects an Arabic voice when needed. */
+export function isArabic(text: string): boolean {
+  const words = text.match(/[\p{L}\p{M}]+/gu) ?? [];
+  const arab = words.filter((w) => /[\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff]/.test(w)).length;
+  return arab > 0 && arab >= words.length / 3;
+}
+
 /** Added to the rules for one answer: the language of what was just said, so earlier talk in another one doesn't decide. */
 export function replyIn(said: string, lang: string): string {
   if (!/^en/.test(lang)) return ''; // Hindi and Portuguese are chosen in Settings

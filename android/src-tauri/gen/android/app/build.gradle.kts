@@ -25,6 +25,40 @@ android {
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
     }
+    signingConfigs {
+        val envKeystore = providers.environmentVariable("ULTRON_KEYSTORE_FILE").orNull
+        val propFile = sequenceOf(
+            rootProject.file("keystore.properties"),
+            rootProject.file("key.properties"),
+        ).firstOrNull { it.exists() }
+        val keystoreProps = Properties().apply {
+            if (propFile != null) {
+                propFile.inputStream().use { load(it) }
+            }
+        }
+        val resolvedPath = envKeystore?.takeIf { it.isNotBlank() }
+            ?: keystoreProps.getProperty("storeFile")?.takeIf { it.isNotBlank() }
+        val resolvedFile = resolvedPath?.let { path ->
+            val f = file(path)
+            if (f.exists()) f else rootProject.file(path).takeIf { it.exists() }
+        }
+        if (resolvedFile != null) {
+            create("release") {
+                storeFile = resolvedFile
+                storePassword = providers.environmentVariable("ULTRON_KEYSTORE_PASSWORD").orNull
+                    ?: keystoreProps.getProperty("storePassword")
+                    ?: keystoreProps.getProperty("password")
+                    ?: ""
+                keyAlias = providers.environmentVariable("ULTRON_KEY_ALIAS").orNull
+                    ?: keystoreProps.getProperty("keyAlias")
+                    ?: ""
+                keyPassword = providers.environmentVariable("ULTRON_KEY_PASSWORD").orNull
+                    ?: keystoreProps.getProperty("keyPassword")
+                    ?: keystoreProps.getProperty("password")
+                    ?: ""
+            }
+        }
+    }
     buildTypes {
         getByName("debug") {
             manifestPlaceholders["usesCleartextTraffic"] = "true"
@@ -39,6 +73,10 @@ android {
             }
         }
         getByName("release") {
+            // Never sign a production Release variant with the public Android debug key.
+            // Without a configured release keystore, Gradle leaves this variant unsigned;
+            // CI verifies signatures and only uploads a Release APK when production secrets exist.
+            signingConfigs.findByName("release")?.let { signingConfig = it }
             optimization {
                enable = true
             }

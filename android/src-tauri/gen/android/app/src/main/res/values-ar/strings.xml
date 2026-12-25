@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ألترون</string>
+    <string name="main_activity_title">ألترون</string>
+    <string name="pilot_name">طيار ألترون (Ultron Pilot)</string>
+    <string name="pilot_about">يتيح لألترون قراءة الشاشة واللمس والكتابة نيابةً عنك أثناء تنفيذ ما طلبته منه داخل التطبيق فقط. تُرسل النصوص الظاهرة على الشاشة إلى الذكاء الاصطناعي الذي اخترته. يستأذنك قبل الإرسال أو الشراء أو الحذف، ولا يكتب كلمات المرور أبداً، ويتجنب تطبيقات البنوك والمدفوعات. يمكنك إيقافه فوراً بزر STOP.</string>
+</resources>

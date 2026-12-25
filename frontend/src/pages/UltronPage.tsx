@@ -5,7 +5,17 @@ import { ChevronDown, Crosshair, Eye, History, LayoutGrid, Mic, MicOff, Send, Se
 import { authHeaders, fetchUltronDiagnostics, synthesizeSpeech, transcribeAudio } from '../lib/api';
 import { cameraCommand, checkLink, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, LOOK_SAID, askedLook, lookCommand, onPhone, saveLink, shownLook, speakNative, stopNative, type Cam, type PhoneLink } from '../lib/phone';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
-import { isHindi, replyIn } from '../lib/language';
+import { isArabic, isHindi, replyIn } from '../lib/language';
+import {
+  applyUiDirection,
+  defaultUiLang,
+  dirOf,
+  phoneStrings,
+  resolveSpeechLang,
+  type SpeechLang,
+  type UiLang,
+  type VoiceLang,
+} from '../lib/phoneI18n';
 import { isBargeIn, isPastEcho } from '../lib/echo';
 import { afterReply, backoff, BANNER, isDown, type Refusal } from '../lib/refusal';
 import { checkNoAudio, checkOwnerPcm, ignoredNote, isIgnoredNote, isOwnerBlob, type Verdict } from '../lib/voiceCheck';
@@ -75,9 +85,11 @@ const KOKORO_VOICES = [
 const isMaleVoice = (id: string) => id[1] === 'm';
 
 export type Settings = {
+  uiLang?: UiLang; // Android interface language ('en' | 'ar') — independent of voice recognition & speech
   accent: Accent;
   ears: 'browser' | 'whisper'; // browser = Edge/Chrome cloud recognition, live + fast
-  lang: 'en-IN' | 'en-GB' | 'en-US' | 'hi-IN' | 'pt-BR';
+  lang: VoiceLang; // microphone voice recognition language
+  speechLang?: SpeechLang; // TTS speech output language ('auto' or explicit locale)
   engine: 'ultron' | 'browser' | 'kokoro';
   browserVoice: string; // '' = best British voice available
   kokoroVoice: string;
@@ -96,9 +108,11 @@ export type Settings = {
 };
 
 const DEFAULTS: Settings = {
+  uiLang: 'en',
   accent: 'ultron',
   ears: 'browser',
   lang: 'en-IN',
+  speechLang: 'auto',
   engine: 'ultron',
   browserVoice: '',
   kokoroVoice: 'bm_george',
@@ -122,11 +136,13 @@ const MAX_UTTERANCE_MS = 20000;
 const IDLE_RECORDER_RESET_MS = 12000;
 const HISTORY_LIMIT = 12;
 const FRESH_KEY = 'ultron.freshFrom'; // history before this (unix s) isn't sent to the model
-const NEW_CHAT = /^\W*(ultron\W+)?(start (a )?)?(new|fresh) (conversation|chat)\W*$|^\W*(ultron\W+)?forget (this|our) (conversation|chat)\W*$/i;
+const NEW_CHAT =
+  /^\W*(ultron\W+)?(start (a )?)?(new|fresh) (conversation|chat)\W*$|^\W*(ultron\W+)?forget (this|our) (conversation|chat)\W*$|^\s*(ابدأ\s+)?محادثة\s+جديدة\s*$/iu;
 const FOLLOW_UP_MS = 30000; // wake word needed again after 30 s of quiet
 // Saying just one of these while Ultron talks stops it, with no reply.
 const LEARN_VOICE = /\b(learn|train on|record|set up|remember) my voice\b/i;
-const STOP_WORDS = /^\s*(ok(ay)?\s+)?((ultron|ultron)\s+)?(stop|wait|hold on|enough|shut up|quiet|ruko|bas|chup)\b[\s.!,]*(ultron|ultron|please)?[\s.!]*$/i;
+const STOP_WORDS =
+  /^\s*(ok(ay)?\s+)?((ultron|ألترون)\s+)?(stop|wait|hold on|enough|shut up|quiet|ruko|bas|chup|توقف|اصمت|كفى)\b[\s.!,،]*(ultron|ألترون|please)?[\s.!]*$/iu;
 const THRESHOLDS = [0.035, 0.026, 0.018, 0.012, 0.008];
 
 type Ring = { buf: Float32Array; pos: number; rate: number; stop: () => void };
@@ -153,6 +169,7 @@ function loadSettings(): Settings {
     if (saved.orb !== 'neural' && saved.orb !== 'classic') delete saved.orb;
     // Phone, once: everyone starts with the neural orb, then chooses their own default in Settings.
     if (onPhone() && !saved.look) Object.assign(saved, { look: 'orb', orb: 'neural' });
+    if (onPhone() && saved.uiLang !== 'en' && saved.uiLang !== 'ar') saved.uiLang = defaultUiLang();
     return { ...DEFAULTS, ...saved };
   } catch {
     return DEFAULTS;
@@ -165,9 +182,12 @@ function systemPrompt(s: Settings, brief = false): string {
     s.replyStyle === 'short'
       ? 'Reply in one to three short spoken sentences.'
       : 'Reply thoroughly but conversationally, in short spoken sentences.';
+  const isAr = s.lang.startsWith('ar');
   const language =
     s.lang === 'pt-BR'
       ? 'Always reply in Brazilian Portuguese, whatever language the request is in. Address the user as "senhor".'
+      : isAr
+      ? 'Reply in clear, natural Arabic written in Arabic script (keep English technical terms or app names accurate).'
       : s.lang === 'hi-IN'
       ? 'Reply in simple spoken Hindi written in Devanagari script (keep English tech words in Latin letters).'
       : // Hindi in Latin letters ("haan sir") goes to the English voice and comes out mangled.
@@ -177,7 +197,7 @@ function systemPrompt(s: Settings, brief = false): string {
     return (
       'You are Ultron, a calm, precise personal AI assistant speaking out loud. ' +
       'Asked who you are or who made you, say exactly: I am Ultron, an Artificial Intelligence created by your creator. Never call yourself Gemma. ' +
-      `${s.lang === 'hi-IN' ? language : 'Reply in English, or in Devanagari if the user speaks Hindi.'} ${length} No markdown, lists or emoji. ` +
+      `${s.lang === 'hi-IN' || isAr ? language : 'Reply in English, or in the script the user spoke.'} ${length} No markdown, lists or emoji. ` +
       (s.callMe ? `Call the user "${s.callMe}" sometimes. ` : '') +
       `It is ${new Date().toLocaleString()}.`
     );
@@ -927,7 +947,8 @@ export function UltronPage() {
         (e) => {
           phoneEarsRef.current = false;
           go('idle');
-          setLog((l) => [...l, { role: 'system', text: `Microphone: ${(e as Error)?.message ?? e}` }]);
+          const prefix = phoneStrings(settingsRef.current.uiLang ?? 'en').micPrefix;
+          setLog((l) => [...l, { role: 'system', text: `${prefix}: ${(e as Error)?.message ?? e}` }]);
         },
       );
       return;
@@ -966,14 +987,25 @@ export function UltronPage() {
       new Promise<void>((resolve) => {
         if (runId !== runIdRef.current) return resolve();
         const s = settingsRef.current;
-        // Hindi needs a Hindi voice: an English one mangles it
-        const hindi = isHindi(text);
+        const ttsLang = resolveSpeechLang(text, s.lang, s.speechLang ?? 'auto', isHindi);
         // Android's WebView has no speechSynthesis: the phone's own voice instead.
-        if (onPhone()) return void speakNative(text, hindi ? 'hi-IN' : s.lang, isMaleVoice(s.kokoroVoice), s.rate).catch(() => undefined).then(resolve);
+        if (onPhone())
+          return void speakNative(text, ttsLang, isMaleVoice(s.kokoroVoice), s.rate)
+            .catch(() => undefined)
+            .then(resolve);
+        const hindi = isHindi(text);
+        const arabic = isArabic(text);
         const u = new SpeechSynthesisUtterance(text);
-        const v = hindi ? speechSynthesis.getVoices().find((x) => x.lang === 'hi-IN') : pickBrowserVoice(s.browserVoice);
+        const v =
+          s.speechLang && s.speechLang !== 'auto'
+            ? speechSynthesis.getVoices().find((x) => x.lang === s.speechLang || x.lang.startsWith(s.speechLang!.slice(0, 2)))
+            : arabic
+              ? speechSynthesis.getVoices().find((x) => /^ar/i.test(x.lang))
+              : hindi
+                ? speechSynthesis.getVoices().find((x) => x.lang === 'hi-IN')
+                : pickBrowserVoice(s.browserVoice);
         if (v) u.voice = v;
-        if (hindi) u.lang = 'hi-IN';
+        u.lang = ttsLang;
         u.rate = s.rate;
         u.onend = u.onerror = () => resolve();
         speechSynthesis.speak(u);
@@ -1053,7 +1085,7 @@ export function UltronPage() {
         historyRef.current = [];
         replyRef.current = '';
         localStorage.setItem(FRESH_KEY, String(Date.now() / 1000));
-        say({ role: 'ultron', text: 'Fresh start.' });
+        say({ role: 'ultron', text: isArabic(text) ? 'بداية جديدة.' : 'Fresh start.' });
         abortRef.current = null;
         return resume();
       }
@@ -1083,7 +1115,7 @@ export function UltronPage() {
       const engine = isSynced() ? s.engine : 'browser';
       const speak = (sentence: string) => {
         const clean = cleanForSpeech(sentence, s.creator);
-        if (!/[a-z0-9\u0900-\u097f]/i.test(clean)) return; // Hindi-only sentences are speech too
+        if (!/[\p{L}\p{N}]/u.test(clean)) return; // Any script (Arabic, Latin, Devanagari, digits) is speakable
         const audio =
           engine === 'kokoro'
             ? synthesizeSpeech(clean, { voiceId: s.kokoroVoice, speed: s.rate, signal: abort.signal }).catch(() => null)
@@ -1109,7 +1141,9 @@ export function UltronPage() {
       }
       if (!image && onPhone() && visionRef.current) {
         // No permission, or another app holds the camera: say so, or the AI answers without a picture.
-        const blind = 'My camera shows me nothing. Allow the camera for Ultron in Android’s settings, or close it and open it again.';
+        const blind = s.lang.startsWith('ar')
+          ? phoneStrings('ar').cameraBlindAr
+          : 'My camera shows me nothing. Allow the camera for Ultron in Android’s settings, or close it and open it again.';
         historyRef.current.pop(); // nobody answered this question
         say({ role: 'ultron', text: blind });
         go('speaking');
@@ -1139,7 +1173,7 @@ export function UltronPage() {
       if (runId !== runIdRef.current) return;
       if (!isSynced() && !alone.length) {
         historyRef.current.pop();
-        say({ role: 'system', text: 'I need a brain first: link your PC, add a free AI key, or use Gemma on this phone.' });
+        say({ role: 'system', text: phoneStrings(s.uiLang ?? 'en').needBrainNote });
         setSetup('start');
         abortRef.current = null;
         return resume();
@@ -1162,7 +1196,7 @@ export function UltronPage() {
         replyRef.current = cleanForSpeech(full);
         setLog((l) => [...l.slice(0, -1), { role: 'ultron', text: shown }]);
         let m: RegExpMatchArray | null;
-        while ((m = pending.match(/^([\s\S]*?[.!?…।])(\s+)/))) {
+        while ((m = pending.match(/^([\s\S]*?[.!?؟…।])(\s+)/))) {
           speak(m[1]);
           pending = pending.slice(m[0].length);
         }
@@ -1266,7 +1300,7 @@ export function UltronPage() {
           reasons.push(why(route.name, e));
         }
       }
-      if (image && reasons.length && !loadLink().google) reasons.push('A free Google key helps with photos: Settings, AI and keys.');
+      if (image && reasons.length && !loadLink().google) reasons.push(phoneStrings(s.uiLang ?? 'en').photoGoogleHint);
       if (alone.length && !full)
         setLog((l) => [...l.slice(0, -1), { role: 'system', text: [...new Set(reasons)].join(' ') }, l[l.length - 1]]);
       if (!full && runId === runIdRef.current) {
@@ -1522,9 +1556,23 @@ export function UltronPage() {
     window.addEventListener('offline', warm);
     return () => window.removeEventListener('offline', warm);
   }, [link, setup]);
+  const uiLang: UiLang = settings.uiLang ?? 'en';
+  const pt = phoneStrings(uiLang);
+  useEffect(() => {
+    if (onPhone()) applyUiDirection(uiLang);
+  }, [uiLang]);
+
+  const startNewChat = useCallback(() => {
+    interrupt();
+    historyRef.current = [];
+    replyRef.current = '';
+    localStorage.setItem(FRESH_KEY, String(Date.now() / 1000));
+    setLog([]);
+  }, [interrupt]);
+
   const quiet = phase === 'idle' && !flying && !(pilotCard || support || vision || sheet || showSettings || scan || setup);
   const [news, setNews] = useState<Notes | null>(null); // once after an update
-  const updates = useUpdate(quiet && !news);
+  const updates = useUpdate(quiet && !news, uiLang);
   useEffect(() => {
     if (updates.mine) setNews(unseenNotes(updates.mine));
   }, [updates.mine]);
@@ -1763,12 +1811,22 @@ export function UltronPage() {
     speaking: 'Speaking',
   }[phase];
 
+  const activePhoneBrain =
+    link === 'synced'
+      ? stats?.model
+        ? stats.model.split('/').pop()
+        : pt.linkedPc
+      : cloudNames(phoneLink).join(', ') || (local ? 'Gemma' : pt.standalone);
+
   return (
     <div
+      dir={onPhone() ? dirOf(uiLang) : undefined}
       className={`jv ${onPhone() ? 'jv-phone' : ''} jv-${phase} jv-look-${shown} ${vision && !onPhone() && visionFloat === 'none' ? 'jv-vision-full' : ''} ${vision && visionFloat === 'app' ? 'jv-vision-mini' : ''}`}
       style={{ '--acc': accent } as React.CSSProperties}
     >
-      {vision && onPhone() && <PhoneVision cam={cam} onCam={setCam} onExit={() => setVision(false)} onAsk={ask} />}
+      {vision && onPhone() && (
+        <PhoneVision cam={cam} onCam={setCam} onExit={() => setVision(false)} onAsk={ask} uiLang={uiLang} />
+      )}
       {vision && !onPhone() && (
         <VisionMode
           onExit={() => setVision(false)}
@@ -1804,6 +1862,9 @@ export function UltronPage() {
           phase={phase}
           linked={link === 'synced'}
           local={local}
+          uiLang={uiLang}
+          onUiLang={(l) => update({ uiLang: l })}
+          brainLabel={activePhoneBrain}
           log={log}
           heard={heardLive}
           callMe={settings.callMe}
@@ -1828,6 +1889,7 @@ export function UltronPage() {
           onCore={onCore}
           onDraft={setDraft}
           onAsk={ask}
+          onNewChat={startNewChat}
           orb={<canvas key={`${settings.orb}${orbRun}`} ref={canvasRef} className="jv-canvas" />}
           activity={
             stats?.actions?.length ? (
@@ -1841,26 +1903,26 @@ export function UltronPage() {
                 ))}
               </ol>
             ) : (
-              <p className="ph-empty">{link === 'synced' ? 'Nothing yet. Ask me to do something on your PC.' : 'Link your PC in Settings to see what Ultron does there.'}</p>
+              <p className="ph-empty">{link === 'synced' ? pt.emptyActivityLinked : pt.emptyActivityUnlinked}</p>
             )
           }
           pc={
             stats && link === 'synced' ? (
               <>
                 <div className="jv-meters">
-                  <Meter label="Processor" pct={stats.cpu} value={`${Math.round(stats.cpu)}%`} spark={cpuHist} />
-                  <Meter label="Memory" pct={(100 * stats.ram_used) / stats.ram_total} value={`${stats.ram_used} / ${stats.ram_total} GB`} />
-                  {stats.gpu && <Meter label="Graphics" pct={stats.gpu.util} value={`${Math.round(stats.gpu.util)}%`} />}
+                  <Meter label={pt.meterCpu} pct={stats.cpu} value={`${Math.round(stats.cpu)}%`} spark={cpuHist} />
+                  <Meter label={pt.meterRam} pct={(100 * stats.ram_used) / stats.ram_total} value={`${stats.ram_used} / ${stats.ram_total} GB`} />
+                  {stats.gpu && <Meter label={pt.meterGpu} pct={stats.gpu.util} value={`${Math.round(stats.gpu.util)}%`} />}
                 </div>
                 <dl>
-                  <dt>Brain</dt>
-                  <dd>{stats.model ? stats.model.split('/').pop() : 'Cloud'}</dd>
-                  <dt>Running for</dt>
+                  <dt>{pt.pcBrainLabel}</dt>
+                  <dd>{stats.model ? stats.model.split('/').pop() : pt.pcCloud}</dd>
+                  <dt>{pt.pcUptimeLabel}</dt>
                   <dd>{uptime(stats.uptime_s)}</dd>
                 </dl>
               </>
             ) : (
-              <p className="ph-empty">Link your PC in Settings to see how it’s doing.</p>
+              <p className="ph-empty">{pt.emptyPcUnlinked}</p>
             )
           }
         />
@@ -2230,11 +2292,28 @@ export function UltronPage() {
 
       {tour !== null && <UltronTour key={tour} start={tour} onClose={closeTour} />}
       {support && tour === null && (
-        <div className="jv-scrim jv-tour-scrim" onClick={closeSupport}>
-          <section className="jv-panel jv-support" role="dialog" aria-label="Support Ultron" onClick={(e) => e.stopPropagation()}>
+        <div
+          className="jv-scrim jv-tour-scrim"
+          dir={onPhone() ? dirOf(uiLang) : undefined}
+          onClick={closeSupport}
+        >
+          <section
+            className="jv-panel jv-support"
+            role="dialog"
+            aria-label={onPhone() ? pt.supportDialogAria : 'Support Ultron'}
+            onClick={(e) => e.stopPropagation()}
+          >
             <header className="jv-support-top">
-              <small>{month.done ? 'ULTRON // YOUR MONTH, WRAPPED' : 'ULTRON // HELLO, HUMAN'}</small>
-              <button className="jv-icon" onClick={closeSupport} aria-label="Close" autoFocus>
+              <small>
+                {onPhone()
+                  ? month.done
+                    ? pt.supportWrappedKicker
+                    : pt.supportHelloKicker
+                  : month.done
+                    ? 'ULTRON // YOUR MONTH, WRAPPED'
+                    : 'ULTRON // HELLO, HUMAN'}
+              </small>
+              <button className="jv-icon" onClick={closeSupport} aria-label={onPhone() ? pt.close : 'Close'} autoFocus>
                 <X size={18} />
               </button>
             </header>
@@ -2242,63 +2321,82 @@ export function UltronPage() {
               <div className="jv-wrapped">
                 <div>
                   <big>{month.done >= 500 ? '500+' : month.done}</big>
-                  <small>things I did for you</small>
+                  <small>{onPhone() ? pt.supportStatDone : 'things I did for you'}</small>
                 </div>
                 <div>
                   <big>{month.days}</big>
-                  <small>{month.days === 1 ? 'day' : 'days'} we worked together</small>
+                  <small>
+                    {onPhone() ? pt.supportStatDays(month.days) : `${month.days === 1 ? 'day' : 'days'} we worked together`}
+                  </small>
                 </div>
                 <div>
                   <big>0</big>
-                  <small>ads, trackers or paywalls</small>
+                  <small>{onPhone() ? pt.supportStatZero : 'ads, trackers or paywalls'}</small>
                 </div>
               </div>
             )}
             <h2 className="jv-punch">
-              {month.done ? "If I've been useful, is that worth one " : 'Free, private, no ads. If you like me, buy my human a '}
+              {onPhone()
+                ? month.done
+                  ? pt.supportPunchUsed
+                  : pt.supportPunchNew
+                : month.done
+                  ? "If I've been useful, is that worth one "
+                  : 'Free, private, no ads. If you like me, buy my human a '}
               <span className="jv-cuppa" key={cup}>
                 {CUPS[cup % CUPS.length]}
               </span>
-              ? ☕
+              {onPhone() && uiLang === 'ar' ? '؟ ☕' : '? ☕'}
             </h2>
             <div className="jv-support-cards">
               <article>
-                <small>Free</small>
-                <h3>⭐ Star on GitHub</h3>
-                <p>Costs nothing. Helps others find me.</p>
+                <small>{onPhone() ? pt.freeLabel : 'Free'}</small>
+                <h3>{onPhone() ? pt.supportStarTitle : '⭐ Star on GitHub'}</h3>
+                <p>{onPhone() ? pt.supportStarBody : 'Costs nothing. Helps others find me.'}</p>
                 <a className="jv-reset jv-go" href={`https://${REPO}`} target="_blank" rel="noopener noreferrer">
-                  Give a star
+                  {onPhone() ? pt.supportGiveStarBtn : 'Give a star'}
                 </a>
               </article>
               <article>
-                <small>From India · UPI</small>
-                <h3>A chai or coffee ☕</h3>
+                <small>{onPhone() ? pt.supportFromIndia : 'From India · UPI'}</small>
+                <h3>{onPhone() ? pt.supportChaiTitle : 'A chai or coffee ☕'}</h3>
                 <img src="/support/upi.png" alt="UPI QR code" />
-                <p>Scan with any UPI app</p>
+                <p>{onPhone() ? pt.supportScanUpi : 'Scan with any UPI app'}</p>
               </article>
               <article>
-                <small>Outside India · crypto</small>
+                <small>{onPhone() ? pt.supportOutsideIndia : 'Outside India · crypto'}</small>
                 <h3>USDT (ERC-20)</h3>
                 <img src="/support/usdt-erc20.png" alt="QR code for the USDT (ERC-20) address" />
                 <button className="jv-reset" onClick={() => void navigator.clipboard.writeText(USDT)}>
-                  Copy address
+                  {onPhone() ? pt.supportCopyAddress : 'Copy address'}
                 </button>
               </article>
             </div>
             <p className="jv-support-foot">
-              Supporters join the{' '}
+              {onPhone() ? pt.supportFootPrefix : 'Supporters join the '}
               <a href={`https://${REPO}#hall-of-fame`} target="_blank" rel="noopener noreferrer">
-                Hall of fame ♥
+                {onPhone() ? pt.supportHallOfFame : 'Hall of fame ♥'}
               </a>
-              . Built by one human, mostly at 3 AM; Ultron stays free either way.{' '}
+              {onPhone() ? pt.supportFootSuffix : '. Built by one human, mostly at 3 AM; Ultron stays free either way. '}
               <button className="jv-later" onClick={closeSupport}>
-                Maybe later
+                {onPhone() ? pt.supportMaybeLater : 'Maybe later'}
               </button>
             </p>
           </section>
         </div>
       )}
-      {setup && <PhoneSetup step={setup} onStep={setSetup} link={phoneLink} onSave={savePhoneLink} onScan={() => (setVision(false), setScan(true))} onClose={closeSetup} />}
+      {setup && (
+        <PhoneSetup
+          step={setup}
+          onStep={setSetup}
+          link={phoneLink}
+          onSave={savePhoneLink}
+          onScan={() => (setVision(false), setScan(true))}
+          onClose={closeSetup}
+          uiLang={uiLang}
+          onUiLang={(l) => update({ uiLang: l })}
+        />
+      )}
       {scan && (
         <PhoneScan
           onExit={() => setScan(false)}
@@ -2307,6 +2405,7 @@ export function UltronPage() {
             savePhoneLink({ ...phoneLink, ...l, standalone: false });
             if (setup) closeSetup();
           }}
+          uiLang={uiLang}
         />
       )}
       {showSettings && onPhone() && (
@@ -2315,7 +2414,7 @@ export function UltronPage() {
           onPage={goSettings}
           settings={settings}
           update={update}
-          onReset={() => (update(DEFAULTS), setLook(DEFAULTS.look))}
+          onReset={() => (update({ ...DEFAULTS, uiLang: defaultUiLang() }), setLook(DEFAULTS.look))}
           onLook={(l, orb) => (update({ look: l, orb }), setLook(l))}
           accents={ACCENTS}
           pcVoices={KOKORO_VOICES}
@@ -2596,8 +2695,8 @@ export function UltronPage() {
           </aside>
         </div>
       )}
-      <UpdateSheet s={updates} />
-      {showNews && <WhatsNew notes={news} onClose={closeNews} />}
+      <UpdateSheet s={updates} uiLang={uiLang} />
+      {showNews && <WhatsNew notes={news} onClose={closeNews} uiLang={uiLang} />}
     </div>
   );
 }

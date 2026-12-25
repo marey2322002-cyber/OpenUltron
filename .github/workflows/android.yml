@@ -1,0 +1,156 @@
+name: Android APK Build & CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - 'frontend/**'
+      - '.github/workflows/android.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - 'frontend/**'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Use reviewed npm toolchain
+        run: npm install --global npm@11.19.0
+
+      - name: Install, test, and build Android HUD frontend
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npx tsc --noEmit
+          npm test
+          npm run build:tauri
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Android SDK tools
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+
+      - name: Install Android SDK 37, Build-Tools, and NDK 27
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null || true
+          yes | sdkmanager --channel=3 --licenses >/dev/null || true
+          # Android 36+ uses minor API suffixes (platforms;android-37.0); AGP 9.3.1 also auto-installs compileSdk=37 & build-tools once licenses are accepted.
+          sdkmanager "platforms;android-37.0" || sdkmanager "platforms;android-37" || sdkmanager --channel=3 "platforms;android-37.0" || true
+          NDK_DIR="$(ls -1d "${ANDROID_HOME}"/ndk/27.* 2>/dev/null | sort -V | tail -1 || true)"
+          if [ -z "$NDK_DIR" ]; then
+            sdkmanager "ndk;27.2.12479018"
+            NDK_DIR="${ANDROID_HOME}/ndk/27.2.12479018"
+          fi
+          echo "Using NDK_HOME=${NDK_DIR}"
+          echo "NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
+
+      - name: Configure APK signing
+        id: apk-signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ULTRON_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ULTRON_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ULTRON_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ULTRON_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ]; then
+            KEYSTORE_PATH="${RUNNER_TEMP}/ultron-release.keystore"
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE_PATH"
+            test -s "$KEYSTORE_PATH"
+            chmod 600 "$KEYSTORE_PATH"
+            {
+              echo "ULTRON_KEYSTORE_FILE=${KEYSTORE_PATH}"
+              echo "ULTRON_KEYSTORE_PASSWORD=${KEYSTORE_PASS}"
+              echo "ULTRON_KEY_ALIAS=${KEY_ALIAS}"
+              echo "ULTRON_KEY_PASSWORD=${KEY_PASS:-$KEYSTORE_PASS}"
+            } >> "$GITHUB_ENV"
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+            echo "Production release signing configured."
+          else
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
+            echo "Release signing secrets are absent; this run will produce a clearly labelled DEBUG APK, not a release APK."
+          fi
+      - name: Setup Rust with Android ARM64 target
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: 'android/src-tauri -> target'
+
+      - name: Build Android ARM64 APK
+        working-directory: android
+        env:
+          SIGNING_MODE: ${{ steps.apk-signing.outputs.mode }}
+        run: |
+          set -euo pipefail
+          if [ "$SIGNING_MODE" = "release" ]; then
+            ../frontend/node_modules/.bin/tauri android build --apk --target aarch64 --ci --ignore-version-mismatches
+          else
+            ../frontend/node_modules/.bin/tauri android build --apk --debug --target aarch64 --ci --ignore-version-mismatches
+          fi
+      - name: Run Android Kotlin unit tests
+        working-directory: android/src-tauri/gen/android
+        run: ./gradlew testArm64DebugUnitTest
+
+      - name: Verify APK signature and stage artifact
+        env:
+          SIGNING_MODE: ${{ steps.apk-signing.outputs.mode }}
+        run: |
+          set -euo pipefail
+          APK_SRC="$(find android/src-tauri/gen/android/app/build/outputs/apk -name '*.apk' ! -name '*-unsigned.apk' | head -n 1)"
+          if [ -z "$APK_SRC" ] || [ ! -s "$APK_SRC" ]; then
+            echo "::error::Android APK was not produced."
+            exit 1
+          fi
+          APKSIGNER="$(ls -1 "${ANDROID_HOME}"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1 || true)"
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner is unavailable; refusing to publish an unverified APK."
+            exit 1
+          fi
+          "$APKSIGNER" verify --verbose "$APK_SRC"
+          "$APKSIGNER" verify --print-certs "$APK_SRC"
+          VERSION="$(node -p "require('./android/src-tauri/tauri.conf.json').version")"
+          mkdir -p "$RUNNER_TEMP/apk-artifact"
+          cp "$APK_SRC" "$RUNNER_TEMP/apk-artifact/Ultron-${VERSION}-arm64-${SIGNING_MODE}.apk"
+          ls -lh "$RUNNER_TEMP/apk-artifact/"
+
+      - name: Upload Android ARM64 APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ultron-android-arm64-${{ steps.apk-signing.outputs.mode }}-apk
+          path: ${{ runner.temp }}/apk-artifact/Ultron-*-arm64-*.apk
+          if-no-files-found: error
+          retention-days: 90
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/ultron-release.keystore"
