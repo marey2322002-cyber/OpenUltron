@@ -124,7 +124,17 @@ case "$ARCHIVE_TYPE" in
         fi
         ;;
     zip)
-        unzip -q "$ARCHIVE_FILE" -d "$OLLAMA_TMP_DIR"
+        if command -v unzip >/dev/null 2>&1; then
+            unzip -q "$ARCHIVE_FILE" -d "$OLLAMA_TMP_DIR"
+        elif command -v powershell.exe >/dev/null 2>&1; then
+            # GitHub's Windows ARM64 runner has PowerShell but may not have unzip.
+            archive_path="$(cygpath -w "$ARCHIVE_FILE" 2>/dev/null || printf '%s' "$ARCHIVE_FILE")"
+            destination_path="$(cygpath -w "$OLLAMA_TMP_DIR" 2>/dev/null || printf '%s' "$OLLAMA_TMP_DIR")"
+            powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Expand-Archive -LiteralPath '$archive_path' -DestinationPath '$destination_path' -Force"
+        else
+            echo "Cannot extract ZIP: install unzip or provide PowerShell (Windows)." >&2
+            exit 1
+        fi
         ;;
 esac
 
