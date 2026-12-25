@@ -45,15 +45,33 @@ fi
 
 ANDROID_GEN="${ROOT_DIR}/android/src-tauri/gen/android"
 if [ "${MODE}" != "--debug" ]; then
+  prop_value() {
+    local key="$1" file="$2"
+    awk -F= -v key="$key" '$1 ~ "^[[:space:]]*" key "[[:space:]]*$" { sub(/^[^=]*=/, ""); gsub(/^[[:space:]]+|[[:space:]]+$/, ""); print; exit }' "$file"
+  }
   if [ -n "${ULTRON_KEYSTORE_FILE:-}" ]; then
-    if [ ! -s "${ULTRON_KEYSTORE_FILE}" ]; then
-      echo "ERROR: ULTRON_KEYSTORE_FILE does not point to a readable keystore." >&2
+    KEYSTORE_PATH="$ULTRON_KEYSTORE_FILE"
+    STORE_PASS="${ULTRON_KEYSTORE_PASSWORD:-}"
+    KEY_ALIAS="${ULTRON_KEY_ALIAS:-}"
+  else
+    PROP_FILE=""
+    for candidate in "${ANDROID_GEN}/keystore.properties" "${ANDROID_GEN}/key.properties"; do
+      if [ -f "$candidate" ]; then PROP_FILE="$candidate"; break; fi
+    done
+    if [ -z "$PROP_FILE" ]; then
+      echo "ERROR: A production keystore is required for a Release APK." >&2
+      echo "Configure ULTRON_KEYSTORE_FILE, ULTRON_KEYSTORE_PASSWORD and ULTRON_KEY_ALIAS, or add keystore.properties." >&2
+      echo "Use './android/build-apk.sh --debug' only for a local test build." >&2
       exit 2
     fi
-  elif [ ! -f "${ANDROID_GEN}/keystore.properties" ] && [ ! -f "${ANDROID_GEN}/key.properties" ]; then
-    echo "ERROR: A production keystore is required for a Release APK." >&2
-    echo "Configure ULTRON_KEYSTORE_FILE and ULTRON_KEYSTORE_PASSWORD / ULTRON_KEY_ALIAS, or add keystore.properties." >&2
-    echo "Use './android/build-apk.sh --debug' only for a local test build." >&2
+    KEYSTORE_PATH="$(prop_value storeFile "$PROP_FILE")"
+    STORE_PASS="$(prop_value storePassword "$PROP_FILE")"
+    [ -n "$STORE_PASS" ] || STORE_PASS="$(prop_value password "$PROP_FILE")"
+    KEY_ALIAS="$(prop_value keyAlias "$PROP_FILE")"
+    case "$KEYSTORE_PATH" in /*) ;; *) KEYSTORE_PATH="${ANDROID_GEN}/${KEYSTORE_PATH}" ;; esac
+  fi
+  if [ -z "$KEYSTORE_PATH" ] || [ ! -s "$KEYSTORE_PATH" ] || [ -z "$STORE_PASS" ] || [ -z "$KEY_ALIAS" ]; then
+    echo "ERROR: Release signing configuration is incomplete (keystore file, store password, and key alias are required)." >&2
     exit 2
   fi
 fi
@@ -72,5 +90,20 @@ cd "${ANDROID_GEN}"
 chmod +x ./gradlew
 ./gradlew testArm64DebugUnitTest
 
-echo "==> APK build & verification complete! Output files:"
-find "${ANDROID_GEN}/app/build/outputs/apk" -name "*.apk" ! -name "*-unsigned.apk" -print
+echo "==> [4/4] Verifying generated APK signatures..."
+APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -type f -name apksigner 2>/dev/null | sort -V | tail -1 || true)"
+if [ -z "$APKSIGNER" ]; then
+  echo "ERROR: apksigner was not found under ${ANDROID_HOME}/build-tools." >&2
+  exit 2
+fi
+mapfile -t APKS=("$(find "${ANDROID_GEN}/app/build/outputs/apk" -type f -name '*.apk' ! -name '*-unsigned.apk')")
+if [ "${#APKS[@]}" -eq 0 ] || [ -z "${APKS[0]}" ]; then
+  echo "ERROR: No installable APK was produced." >&2
+  exit 2
+fi
+for apk in "${APKS[@]}"; do
+  "$APKSIGNER" verify --verbose "$apk"
+  "$APKSIGNER" verify --print-certs "$apk"
+  printf 'Verified: %s\n' "$apk"
+done
+echo "==> APK build & signature verification complete."
