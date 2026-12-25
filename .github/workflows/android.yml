@@ -71,7 +71,8 @@ jobs:
           echo "Using NDK_HOME=${NDK_DIR}"
           echo "NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
 
-      - name: Configure APK signing keystore (production secret or debug fallback)
+      - name: Configure APK signing
+        id: apk-signing
         env:
           KEYSTORE_B64: ${{ secrets.ULTRON_KEYSTORE_BASE64 }}
           KEYSTORE_PASS: ${{ secrets.ULTRON_KEYSTORE_PASSWORD }}
@@ -79,9 +80,10 @@ jobs:
           KEY_PASS: ${{ secrets.ULTRON_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEY_ALIAS" ]; then
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ]; then
             KEYSTORE_PATH="${RUNNER_TEMP}/ultron-release.keystore"
             printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE_PATH"
+            test -s "$KEYSTORE_PATH"
             chmod 600 "$KEYSTORE_PATH"
             {
               echo "ULTRON_KEYSTORE_FILE=${KEYSTORE_PATH}"
@@ -89,23 +91,12 @@ jobs:
               echo "ULTRON_KEY_ALIAS=${KEY_ALIAS}"
               echo "ULTRON_KEY_PASSWORD=${KEY_PASS:-$KEYSTORE_PASS}"
             } >> "$GITHUB_ENV"
-            echo "Using production release keystore from repository secrets."
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+            echo "Production release signing configured."
           else
-            # Ensure ~/.android/debug.keystore exists on fresh CI runners so AGP's
-            # validateSigningUniversalRelease succeeds without requiring secrets.
-            mkdir -p "${HOME}/.android"
-            if [ ! -f "${HOME}/.android/debug.keystore" ]; then
-              keytool -genkeypair -noprompt \
-                -keystore "${HOME}/.android/debug.keystore" \
-                -storepass android \
-                -alias androiddebugkey \
-                -keypass android \
-                -keyalg RSA -keysize 2048 -validity 10000 \
-                -dname "CN=Android Debug,O=Android,C=US"
-            fi
-            echo "No release keystore secret configured; using fallback debug signing."
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
+            echo "Release signing secrets are absent; this run will produce a clearly labelled DEBUG APK, not a release APK."
           fi
-
       - name: Setup Rust with Android ARM64 target
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -116,41 +107,50 @@ jobs:
         with:
           workspaces: 'android/src-tauri -> target'
 
-      - name: Build signed installable Android ARM64 APK
+      - name: Build Android ARM64 APK
         working-directory: android
-        run: >-
-          ../frontend/node_modules/.bin/tauri android build
-          --apk --target aarch64 --ci --ignore-version-mismatches
-
+        env:
+          SIGNING_MODE: ${{ steps.apk-signing.outputs.mode }}
+        run: |
+          set -euo pipefail
+          if [ "$SIGNING_MODE" = "release" ]; then
+            ../frontend/node_modules/.bin/tauri android build --apk --target aarch64 --ci --ignore-version-mismatches
+          else
+            ../frontend/node_modules/.bin/tauri android build --apk --debug --target aarch64 --ci --ignore-version-mismatches
+          fi
       - name: Run Android Kotlin unit tests
         working-directory: android/src-tauri/gen/android
         run: ./gradlew testArm64DebugUnitTest
 
       - name: Verify APK signature and stage artifact
+        env:
+          SIGNING_MODE: ${{ steps.apk-signing.outputs.mode }}
         run: |
           set -euo pipefail
           APK_SRC="$(find android/src-tauri/gen/android/app/build/outputs/apk -name '*.apk' ! -name '*-unsigned.apk' | head -n 1)"
           if [ -z "$APK_SRC" ] || [ ! -s "$APK_SRC" ]; then
-            echo "::error::Signed Android APK was not produced."
+            echo "::error::Android APK was not produced."
             exit 1
           fi
           APKSIGNER="$(ls -1 "${ANDROID_HOME}"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1 || true)"
-          if [ -n "$APKSIGNER" ]; then
-            "$APKSIGNER" verify --verbose "$APK_SRC"
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner is unavailable; refusing to publish an unverified APK."
+            exit 1
           fi
+          "$APKSIGNER" verify --verbose "$APK_SRC"
+          "$APKSIGNER" verify --print-certs "$APK_SRC"
           VERSION="$(node -p "require('./android/src-tauri/tauri.conf.json').version")"
           mkdir -p "$RUNNER_TEMP/apk-artifact"
-          cp "$APK_SRC" "$RUNNER_TEMP/apk-artifact/Ultron-${VERSION}-arm64.apk"
+          cp "$APK_SRC" "$RUNNER_TEMP/apk-artifact/Ultron-${VERSION}-arm64-${SIGNING_MODE}.apk"
           ls -lh "$RUNNER_TEMP/apk-artifact/"
 
-      - name: Upload installable Android ARM64 APK
+      - name: Upload Android ARM64 APK
         uses: actions/upload-artifact@v7
         with:
-          name: ultron-android-arm64-apk
-          path: ${{ runner.temp }}/apk-artifact/Ultron-*-arm64.apk
+          name: ultron-android-arm64-${{ steps.apk-signing.outputs.mode }}-apk
+          path: ${{ runner.temp }}/apk-artifact/Ultron-*-arm64-*.apk
           if-no-files-found: error
           retention-days: 90
-
       - name: Clean up temporary keystore
         if: always()
         run: rm -f "${RUNNER_TEMP}/ultron-release.keystore"
