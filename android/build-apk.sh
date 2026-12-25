@@ -91,13 +91,16 @@ chmod +x ./gradlew
 ./gradlew testArm64DebugUnitTest
 
 echo "==> [4/4] Verifying generated APK signatures..."
-APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -type f -name apksigner 2>/dev/null | sort -V | tail -1 || true)"
+APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -type f -name apksigner 2>/dev/null | head -n 1 || true)"
 if [ -z "$APKSIGNER" ]; then
   echo "ERROR: apksigner was not found under ${ANDROID_HOME}/build-tools." >&2
   exit 2
 fi
-mapfile -t APKS=("$(find "${ANDROID_GEN}/app/build/outputs/apk" -type f -name '*.apk' ! -name '*-unsigned.apk')")
-if [ "${#APKS[@]}" -eq 0 ] || [ -z "${APKS[0]}" ]; then
+APKS=()
+while IFS= read -r -d '' apk; do
+  APKS+=("$apk")
+done < <(find "${ANDROID_GEN}/app/build/outputs/apk" -type f -name '*.apk' ! -name '*-unsigned.apk' -print0)
+if [ "${#APKS[@]}" -eq 0 ]; then
   echo "ERROR: No installable APK was produced." >&2
   exit 2
 fi
