@@ -93,7 +93,7 @@ It builds on [OpenPhoneUse](https://github.com/joungminsung/OpenPhoneUse) (MIT):
 Needs JDK 21, the Android SDK (platform 37, NDK 27) and Rust's `aarch64-linux-android` target.
 
 ```bash
-# Signed Release APK (arm64-v8a; uses ULTRON_KEYSTORE_* env vars when set, or debug signing fallback)
+# Signed Release APK (arm64-v8a; requires a production keystore via ULTRON_KEYSTORE_* env vars or keystore.properties)
 ./android/build-apk.sh --release
 
 # Debug APK (arm64-v8a)
