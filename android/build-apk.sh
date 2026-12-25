@@ -43,21 +43,20 @@ if command -v rustup >/dev/null 2>&1; then
   rustup target add aarch64-linux-android >/dev/null 2>&1 || true
 fi
 
-# Ensure a fallback debug keystore exists on fresh machines when no release keystore is configured
 ANDROID_GEN="${ROOT_DIR}/android/src-tauri/gen/android"
-if [ -z "${ULTRON_KEYSTORE_FILE:-}" ] && [ ! -f "${ANDROID_GEN}/keystore.properties" ] && [ ! -f "${ANDROID_GEN}/key.properties" ]; then
-  mkdir -p "${HOME}/.android"
-  if [ ! -f "${HOME}/.android/debug.keystore" ] && command -v keytool >/dev/null 2>&1; then
-    keytool -genkeypair -noprompt \
-      -keystore "${HOME}/.android/debug.keystore" \
-      -storepass android \
-      -alias androiddebugkey \
-      -keypass android \
-      -keyalg RSA -keysize 2048 -validity 10000 \
-      -dname "CN=Android Debug,O=Android,C=US"
+if [ "${MODE}" != "--debug" ]; then
+  if [ -n "${ULTRON_KEYSTORE_FILE:-}" ]; then
+    if [ ! -s "${ULTRON_KEYSTORE_FILE}" ]; then
+      echo "ERROR: ULTRON_KEYSTORE_FILE does not point to a readable keystore." >&2
+      exit 2
+    fi
+  elif [ ! -f "${ANDROID_GEN}/keystore.properties" ] && [ ! -f "${ANDROID_GEN}/key.properties" ]; then
+    echo "ERROR: A production keystore is required for a Release APK." >&2
+    echo "Configure ULTRON_KEYSTORE_FILE and ULTRON_KEYSTORE_PASSWORD / ULTRON_KEY_ALIAS, or add keystore.properties." >&2
+    echo "Use './android/build-apk.sh --debug' only for a local test build." >&2
+    exit 2
   fi
 fi
-
 echo "==> [3/4] Building signed installable Android ARM64 APK (${MODE})..."
 # Note: tauri android build generates tauri.settings.gradle & app/tauri.build.gradle.kts
 # before invoking Gradle to compile Rust JNI + Kotlin/DEX and package the signed APK.
