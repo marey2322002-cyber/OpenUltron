@@ -73,9 +73,10 @@ android {
             }
         }
         getByName("release") {
-            // Sign with production keystore when provided, otherwise fall back to debug signing
-            // so release APK builds are always signed and installable out-of-the-box.
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            // Never sign a production Release variant with the public Android debug key.
+            // Without a configured release keystore, Gradle leaves this variant unsigned;
+            // CI verifies signatures and only uploads a Release APK when production secrets exist.
+            signingConfigs.findByName("release")?.let { signingConfig = it }
             optimization {
                enable = true
             }
