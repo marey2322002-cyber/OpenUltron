@@ -106,7 +106,8 @@ OLLAMA_TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$OLLAMA_TMP_DIR"' EXIT
 
 echo "Downloading: $ASSET_URL"
-# Keep the .zip extension: Windows PowerShell Expand-Archive validates it.\nARCHIVE_FILE="$OLLAMA_TMP_DIR/ollama-archive.zip"
+# Keep the .zip extension: Windows PowerShell Expand-Archive validates it.
+ARCHIVE_FILE="$OLLAMA_TMP_DIR/ollama-archive.zip"
 curl -fSL --progress-bar "$ASSET_URL" -o "$ARCHIVE_FILE"
 
 echo "Extracting..."
