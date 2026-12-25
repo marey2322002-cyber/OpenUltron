@@ -60,13 +60,15 @@ jobs:
         run: |
           set -euo pipefail
           yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platforms;android-37" || sdkmanager --channel=3 "platforms;android-37"
-          sdkmanager "build-tools;36.0.0" || sdkmanager "build-tools;35.0.0"
-          NDK_DIR="$(ls -1d "${ANDROID_HOME}/ndk/27."* 2>/dev/null | sort -V | tail -1 || true)"
+          yes | sdkmanager --channel=3 --licenses >/dev/null || true
+          # Android 36+ uses minor API suffixes (platforms;android-37.0); AGP 9.3.1 also auto-installs compileSdk=37 & build-tools once licenses are accepted.
+          sdkmanager "platforms;android-37.0" || sdkmanager "platforms;android-37" || sdkmanager --channel=3 "platforms;android-37.0" || true
+          NDK_DIR="$(ls -1d "${ANDROID_HOME}"/ndk/27.* 2>/dev/null | sort -V | tail -1 || true)"
           if [ -z "$NDK_DIR" ]; then
             sdkmanager "ndk;27.2.12479018"
             NDK_DIR="${ANDROID_HOME}/ndk/27.2.12479018"
           fi
+          echo "Using NDK_HOME=${NDK_DIR}"
           echo "NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
 
       - name: Configure APK signing keystore (production secret or debug fallback)
