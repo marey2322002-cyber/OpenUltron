@@ -702,7 +702,37 @@ const CSS = `
   margin:auto 0 4px;
   padding:0;border:0;background:none;border-radius:50%;cursor:pointer;
 }
-.ph-core .jv-canvas{position:absolute;inset:0;width:100%;height:100%}
+.ph-core{isolation:isolate;overflow:visible}
+.ph-core::before,.ph-core::after{
+  content:"";position:absolute;pointer-events:none;border-radius:50%;
+}
+.ph-core::before{
+  inset:-4%;z-index:0;
+  background:conic-gradient(from 0deg,transparent 0 8%,color-mix(in srgb,var(--acc) 92%,#fff) 11%,transparent 16% 34%,var(--warm) 39%,transparent 45% 68%,color-mix(in srgb,var(--acc) 82%,#fff) 75%,transparent 82%);
+  -webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 2px),#000 calc(100% - 1px));
+  mask:radial-gradient(farthest-side,transparent calc(100% - 2px),#000 calc(100% - 1px));
+  opacity:.48;filter:drop-shadow(0 0 5px var(--acc));animation:ph-orbit 22s linear infinite;
+}
+.ph-core::after{
+  inset:5%;z-index:2;border:1px solid color-mix(in srgb,var(--acc) 26%,transparent);
+  background:
+    repeating-linear-gradient(0deg,transparent 0 7px,rgba(255,255,255,.035) 8px 9px),
+    radial-gradient(circle at 50% 50%,transparent 52%,color-mix(in srgb,var(--acc) 12%,transparent) 100%);
+  box-shadow:inset 0 0 24px color-mix(in srgb,var(--acc) 10%,transparent),0 0 20px color-mix(in srgb,var(--acc) 10%,transparent);
+  opacity:.3;animation:ph-scan 9s linear infinite;
+}
+.ph-core .jv-canvas{position:absolute;inset:0;z-index:1;width:100%;height:100%}
+.ph-core svg{z-index:3}
+.jv-listening .ph-core::before,.jv-speaking .ph-core::before{
+  opacity:.9;animation-duration:7s;filter:drop-shadow(0 0 9px var(--acc));
+}
+.jv-listening .ph-core::after,.jv-speaking .ph-core::after{opacity:.48;animation-duration:3.5s}
+.jv-thinking .ph-core::before{
+  opacity:1;animation-duration:2.8s;filter:drop-shadow(0 0 13px var(--warm));
+}
+.jv-thinking .ph-core::after{opacity:.58;animation-duration:1.8s;border-color:color-mix(in srgb,var(--warm) 45%,transparent)}
+@keyframes ph-orbit{to{transform:rotate(360deg)}}
+@keyframes ph-scan{0%{transform:rotate(0deg);background-position:0 0,center}100%{transform:rotate(-360deg);background-position:0 28px,center}}
 .ph-core svg{
   pointer-events:none;position:absolute;inset:2%;width:96%;height:96%;
   fill:none;stroke:var(--acc);opacity:.38;animation:jv-rot 90s linear infinite;transition:opacity .5s;
